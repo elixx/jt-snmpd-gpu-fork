@@ -151,6 +151,10 @@ try:
     import smartjson as _smartjson      # JSON for LibreNMS's smart application
 except ImportError:
     _smartjson = None
+try:
+    import gpu as _gpu                  # GPU / NPU utilization and memory
+except ImportError:
+    _gpu = None
 
 
 LOG_MAX_BYTES = 5 * 1024 * 1024     # cap per file
@@ -745,6 +749,44 @@ def _collector(name: str, fn, default):
         result = default
     st["duration_ms"] = int((time.monotonic() - t0) * 1000)
     return result
+
+
+def _emit_gpu(add, octet, rows) -> None:
+    """Put the rows from gpu.build() on JT.4: adapters on JT.4.1, their
+    engines on JT.4.2.
+
+    A value the collector could not measure is None and leaves no leaf. It is
+    never written as zero: a graph that drops to 0 says the GPU is idle, and
+    a missing total written as 0 MiB says the adapter has no memory.
+
+    Column numbers are part of the wire contract — a LibreNMS custom OID row
+    points at one of them — so each is written against its field name below
+    and nothing derives them from a position in a list.
+    """
+    for a in rows:
+        ai = (int(a["index"]),)
+        add(JTGPU + (1,) + ai, rfc1902.Integer32(ai[0]))          # jtGpuIndex
+        add(JTGPU + (2,) + ai, octet(a["name"]))                  # jtGpuName
+        add(JTGPU + (3,) + ai, octet(a["luid_text"]))             # jtGpuLuid
+        add(JTGPU + (4,) + ai, rfc1902.Integer32(int(a["kind"])))  # jtGpuKind
+        for col, key in ((5, "utilization"),                     # jtGpuUtilization
+                         (7, "dedicated_used_mib"),              # jtGpuDedicatedUsedMiB
+                         (8, "dedicated_total_mib"),             # jtGpuDedicatedTotalMiB
+                         (9, "dedicated_utilization"),           # jtGpuDedicatedUtilization
+                         (10, "shared_used_mib"),                # jtGpuSharedUsedMiB
+                         (11, "shared_total_mib"),               # jtGpuSharedTotalMiB
+                         (12, "shared_utilization"),             # jtGpuSharedUtilization
+                         (13, "utilization_avg"),                # jtGpuUtilizationAvg
+                         (14, "utilization_peak")):              # jtGpuUtilizationPeak
+            if a.get(key) is not None:
+                add(JTGPU + (col,) + ai, rfc1902.Gauge32(int(a[key]) & U32))
+        add(JTGPU + (6,) + ai, octet(a.get("busiest") or ""))     # jtGpuBusiestEngine
+        for e in a.get("engines") or []:
+            ei = ai + (int(e["index"]),)
+            add(JTGPUE + (1,) + ei, rfc1902.Integer32(ei[1]))     # jtGpuEngineIndex
+            add(JTGPUE + (2,) + ei, octet(e["type"]))             # jtGpuEngineType
+            add(JTGPUE + (3,) + ei, rfc1902.Gauge32(int(e["utilization"]) & U32))
+        # ^ jtGpuEngineUtilization
 
 
 def get_cpu_loads() -> list[int]:
@@ -2197,6 +2239,13 @@ JTCOLL = JT + (2, 1)         # jtAgentCollectorTable
 # only appears under the Apps tab. Showing health on the overview needs a state
 # sensor, and that needs an OID to map to.
 JTDISK = JT + (3, 1)         # jtDiskHealthEntry
+# jtGpuAdapterTable / jtGpuEngineTable — GPU and accelerator utilization and
+# memory, the numbers Task Manager shows. Private OIDs rather than
+# ENTITY-SENSOR rows because ENTITY-SENSOR has no percent type: LibreNMS
+# would create no sensor from them. A "Custom OID" entry pointed at a leaf
+# is what graphs them.
+JTGPU = JT + (4, 1)          # jtGpuAdapterEntry
+JTGPUE = JT + (4, 2)         # jtGpuEngineEntry
 DISK_STATE_OK, DISK_STATE_WARNING, DISK_STATE_CRITICAL, DISK_STATE_UNKNOWN = 1, 2, 3, 4
 
 SYS = (1, 3, 6, 1, 2, 1, 1)
@@ -3171,6 +3220,12 @@ def build_snapshot() -> tuple[tuple, tuple]:
     add(JTAGENT + (35, 0), rfc1902.Counter32(_c.get("passed", 0) & U32))
     add(JTAGENT + (36, 0),
         rfc1902.Counter32(_c.get("source_table_full", 0) & U32))
+
+    # --- GPU / accelerator utilization and memory (JT.4) ---
+    # A private table rather than ENTITY-SENSOR rows: there is no percent
+    # type there, so LibreNMS would create no sensor from them.
+    _emit_gpu(add, octet,
+              _collector("gpu", _gpu.read, []) if _gpu is not None else [])
 
     # jtAgentCollectorTable: the health of each collector
     now = time.monotonic()
