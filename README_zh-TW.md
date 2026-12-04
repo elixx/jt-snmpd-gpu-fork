@@ -1,4 +1,4 @@
-# jt-snmpd v1.1.3
+# jt-snmpd v1.1.5
 
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
@@ -63,6 +63,7 @@ jt-snmpd 填補這個缺口，並帶著幾條刻意的限制，全部來自目�
 | IP 位址 | `ipAddrTable` + `ipAddressTable`（IPv4 + IPv6）| ✅ |
 | Netstats | `ip` / `icmp` / `tcp` / `udp` / `snmp` 群組 | ✅ |
 | Agent 自我健康 | JT 私有 OID（見下）| ✅ |
+| GPU 與 NPU 的使用率與記憶體 | JT 私有 OID 表格（見下），以 LibreNMS Custom OID 繪圖 | ✅ |
 | ARP / 鄰居 | `ipNetToPhysicalTable` | ⚙️ 預設停用 |
 
 ### Agent 自我健康 OID
@@ -74,6 +75,35 @@ jt-snmpd 填補這個缺口，並帶著幾條刻意的限制，全部來自目�
 （狀態、上次成功時間、耗時、累計錯誤數）。
 
 實際價值：升級數百台之後，**一次 SNMP walk 就知道哪幾台沒升級成功**。
+
+### GPU 與 NPU 的使用率與記憶體
+
+工作管理員的 GPU 數字來自兩個 Windows 效能計數器。本 agent 把它們整理成兩張
+私有表，讓 NMS 可以透過 SNMP 畫圖（已在一台 Windows 11 主機上對 LibreNMS
+26.10 驗證，配備 AMD 顯示卡與 NPU；另在一台 Windows 10 主機（AMD 獨立顯示卡）的待機狀態與一次短促的小負載下驗證）。
+
+| `1.3.6.1.4.1.99999.1` 底下的 OID | 欄位 | 意義 |
+|---|---|---|
+| `4.1.*`，每張介面卡一列 | 1 index、2 名稱、3 LUID、4 種類（1 = GPU、3 = NPU、5 = 未知）| 介面卡名稱取自 DXCore，它也列得出 NPU；Windows 10 沒有區分兩者的篩選，所以它列出的每張介面卡都算 GPU |
+| | 5 使用率 %、6 最忙的引擎 | 引擎負載的最高值，也就是工作管理員為這張介面卡顯示的數字 |
+| | 7 / 8 / 9 專用記憶體 已用 / 總量 / 使用率 | MiB、MiB、% |
+| | 10 / 11 / 12 共用記憶體 已用 / 總量 / 使用率 | MiB、MiB、% |
+| | 13 / 14 最近 300 秒的使用率 平均 / 峰值 | 以 agent 每五秒一次的快照計算 |
+| `4.2.*`，每張介面卡每種引擎一列 | 1 index、2 引擎類型、3 使用率 % | `3D`、`Copy`、`Compute 0` …，驅動程式給的字串，原樣當作資料傳出 |
+
+讀這兩張表時：
+
+- **每種引擎一個數字，上限 100。** 計數器是每個程序一筆，而 AMD 的 compute 佇列
+  會讓多個程序同時執行 —— 在一台機器上加總曾達 357%。逐程序加總不是 GPU 負載。
+- **平均與峰值是為五分鐘一次的輪詢而存在的。** 一段 13 秒的運算通常在下一次輪詢前
+  就結束了；第 13、14 欄仍然看得到它。比一次五秒快照還短的突發，可能落在兩次快照之間。
+- **量不到的值是省略，不是填 0。** 開機後沒有任何程序用過的介面卡沒有計數器的執行個體，
+  也就沒有那一列。
+
+溫度、功耗與風扇轉速不在這些計數器裡，因此不發佈。
+
+LibreNMS 沒有這些葉節點的內建圖表：每個要畫的欄位加一列 **Custom OID**
+（GAUGE），使用率請用第 13、14 欄。
 
 ### 與內建 SNMP Service 的對照
 
@@ -243,7 +273,7 @@ pysnmp（只負責 message / USM / VACM / transport）
 |---|---|
 | 語言 | Python 3.12 |
 | SNMP | pysnmp 7.1，只用它的 message / USM / VACM / transport 層，MIB 層由我們取代 |
-| 資料來源 | 以 ctypes 呼叫 Win32 API，iphlpapi、psapi、ntdll、kernel32 IOCTL、SMBIOS、登錄檔 |
+| 資料來源 | 以 ctypes 呼叫 Win32 API，iphlpapi、psapi、ntdll、kernel32 IOCTL、SMBIOS、登錄檔；GPU 計數器另經 PDH 與 DXCore |
 | 執行時相依 | `pysnmp` → `pyasn1`。就這樣 |
 | 打包 | PyInstaller one-folder → 完整一包的 `jt-snmpd.exe`，目標機不需安裝 Python |
 | 服務 | pywin32 服務框架，LocalSystem，自動啟動 |
@@ -253,6 +283,9 @@ pysnmp（只負責 message / USM / VACM / transport）
 
 從 [Releases](https://github.com/jasoncheng7115/jt-snmpd/releases/latest) 下載
 `jt-snmpd-<版本>-x64.msi`，並以同一個版本附的 `.sha256` 核對雜湊。
+
+> GPU 與 NPU 表格是 1.1.4 新增的，目前只有程式資料夾形式的成品、沒有 MSI：
+> 安裝方式是取代既有 1.1.3 安裝的程式資料夾。服務註冊與設定維持 MSI 原本安排的位置。
 
 > 本安裝檔目前未經 Authenticode 簽章，點兩下安裝時 SmartScreen 會出現警告，
 > UAC 提示的發行者會顯示為「不明」。日後規劃透過開源專案的憑證方案申請簽章。
@@ -404,7 +437,7 @@ msiexec /x jt-snmpd-1.1.3-x64.msi /qn PURGE=1
 
 ```
 jt-snmpd/
-├── deploy/          # agent 原始碼：jt_agent.py、preauth.py、smbios.py、diskhealth.py
+├── deploy/          # agent 原始碼：jt_agent.py、preauth.py、smbios.py、diskhealth.py、gpu.py
 ├── packaging/       # build-exe.ps1、install.ps1、make-release.ps1
 ├── build/           # PyInstaller one-folder 產物（不進 git）
 ├── dist/            # 發佈成品（不進 git）
@@ -420,6 +453,7 @@ jt-snmpd/
 | SNMPv2c、IF-MIB、HOST-RESOURCES、UCD-DISKIO、ENTITY-MIB、ENTITY-SENSOR、IP / TCP / UDP / ICMP、自我健康 OID | ✅ 已在正式 LibreNMS 驗證 |
 | Windows 服務、開機時自動啟動、從內建服務移轉 | ✅ 已在 Windows 10 與 11 驗證 |
 | 磁碟溫度與 SMART 健康度 | ✅ 已在實體硬體驗證 |
+| GPU 與 NPU 的使用率與記憶體（1.1.4；Windows 10 的介面卡名稱於 1.1.5 修正）| ✅ 已在一台 Windows 11 主機（AMD 顯示卡 + NPU）的真實負載下，以及一台 Windows 10 主機（AMD 獨立顯示卡）的待機狀態與一次短促的小負載下，對 LibreNMS 26.10 驗證使用率與記憶體數字；1.1.5 在這台 Windows 10 上讀得到介面卡名稱；不含 GPU 溫度與功耗 |
 | **MSI 安裝程式**（點兩下的圖形介面、`/qn` 無訊息安裝、GPO / Intune / SCCM 派送）| ✅ 已發版；安裝、升級、解除安裝、重裝、清除移除共 40 項生命週期檢查在實機全綠 |
 | SNMPv3（SHA-256 + AES-128、authPriv）| ✅ **已在四台實機與正式 LibreNMS 驗證**；與 v2c 並存，另有 `v3_only` 開關 |
 | Authenticode 簽章 | ⏳ 日後規劃申請開源專案憑證，見[程式碼簽章](https://jasoncheng7115.github.io/jt-snmpd/code-signing_zh-TW.html) |

@@ -1,4 +1,4 @@
-# jt-snmpd v1.1.3
+# jt-snmpd v1.1.5
 
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
@@ -64,6 +64,7 @@ LibreNMS-side patches.
 | IP addresses | `ipAddrTable` + `ipAddressTable` (IPv4 + IPv6) | ✅ |
 | Netstats | `ip` / `icmp` / `tcp` / `udp` / `snmp` groups | ✅ |
 | Agent self-health | JT private OIDs (see below) | ✅ |
+| GPU and NPU utilization and memory | JT private OID tables (see below); graphed through LibreNMS Custom OIDs | ✅ |
 | ARP / neighbours | `ipNetToPhysicalTable` | ⚙️ off by default |
 
 ### Agent self-health OIDs
@@ -76,6 +77,39 @@ health table with status, last success, duration and cumulative error count.
 
 Practical value: after upgrading several hundred hosts, one SNMP walk tells you
 which ones did not take the new version.
+
+### GPU and NPU utilization and memory
+
+Task Manager's GPU numbers come from two Windows performance counters. This agent
+publishes them as two private tables, so an NMS can chart them over SNMP
+(verified against LibreNMS 26.10 on one Windows 11 host with an AMD GPU
+and an NPU, and on one Windows 10 host with a discrete AMD GPU, idle and
+under a short light load).
+
+| OID under `1.3.6.1.4.1.99999.1` | Columns | Meaning |
+|---|---|---|
+| `4.1.*`, one row per adapter | 1 index, 2 name, 3 LUID, 4 kind (1 = GPU, 3 = NPU, 5 = unknown) | adapters are named through DXCore, which also lists NPUs; Windows 10 lacks the filters that tell the two apart, so every adapter it names is a GPU |
+| | 5 utilization %, 6 busiest engine | the highest engine load — the number Task Manager shows for the adapter |
+| | 7 / 8 / 9 dedicated used / total / utilization | MiB, MiB, % |
+| | 10 / 11 / 12 shared used / total / utilization | MiB, MiB, % |
+| | 13 / 14 utilization averaged / peaked over the trailing 300 s | taken over the agent's five-second snapshots |
+| `4.2.*`, one row per adapter and engine | 1 index, 2 engine type, 3 utilization % | `3D`, `Copy`, `Compute 0`, … — the vendor's strings, passed through as data |
+
+Reading the tables:
+
+- **One number per engine, capped at 100.** The counter is per process, and an
+  AMD compute queue runs several processes at once — summing them reached 357%
+  on one machine. A per-process sum is not the GPU load.
+- **Average and peak exist for a five-minute poll.** A 13-second burst is
+  usually over before the next poll; columns 13 and 14 still show it. A burst
+  shorter than one five-second snapshot can fall between two snapshots.
+- **Unmeasured values are omitted, not zeroed.** An adapter no process has
+  touched since boot has no counter instances and gets no row.
+
+Temperature, power and fan speed are not in these counters and are not published.
+
+LibreNMS has no built-in graph for these leaves: add one **Custom OID** row
+(GAUGE) per leaf to chart a column, and use columns 13 and 14 for utilization.
 
 ### Compared with the built-in SNMP Service
 
@@ -255,7 +289,7 @@ sharing the credential. Full details in
 |---|---|
 | Language | Python 3.12 |
 | SNMP | pysnmp 7.1 — message / USM / VACM / transport layers only; the MIB layer is replaced |
-| Data sources | Win32 API via ctypes — iphlpapi, psapi, ntdll, kernel32 IOCTLs, SMBIOS, registry |
+| Data sources | Win32 API via ctypes — iphlpapi, psapi, ntdll, kernel32 IOCTLs, SMBIOS, registry; PDH and DXCore for the GPU counters |
 | Runtime dependencies | `pysnmp` → `pyasn1`. That is the whole list |
 | Packaging | PyInstaller one-folder → self-contained `jt-snmpd.exe`, no Python on the target |
 | Service | pywin32 service framework, LocalSystem, automatic start |
@@ -266,6 +300,11 @@ sharing the credential. Full details in
 Download `jt-snmpd-<version>-x64.msi` from
 [Releases](https://github.com/jasoncheng7115/jt-snmpd/releases/latest) and check
 it against the `.sha256` published alongside it.
+
+> The GPU and NPU tables are new in 1.1.4 and currently ship as a
+> program-folder build only, without an MSI: install by replacing the program
+> folder of an existing 1.1.3 installation. The service registration and
+> configuration stay where the MSI put them.
 
 > This installer is not Authenticode signed yet, so SmartScreen warns on a
 > double-click and the UAC prompt shows an unknown publisher. A certificate
@@ -430,7 +469,7 @@ LibreNMS without logging into the host.
 
 ```
 jt-snmpd/
-├── deploy/          # agent source: jt_agent.py, preauth.py, smbios.py, diskhealth.py
+├── deploy/          # agent source: jt_agent.py, preauth.py, smbios.py, diskhealth.py, gpu.py
 ├── packaging/       # build-exe.ps1, install.ps1, make-release.ps1
 ├── build/           # PyInstaller one-folder output (not in git)
 ├── dist/            # release artefacts (not in git)
@@ -446,6 +485,7 @@ jt-snmpd/
 | SNMPv2c, IF-MIB, HOST-RESOURCES, UCD-DISKIO, ENTITY-MIB, ENTITY-SENSOR, IP / TCP / UDP / ICMP, self-health OIDs | ✅ verified against production LibreNMS |
 | Windows service, boot start, migration from the built-in service | ✅ verified on Windows 10 and 11 |
 | Disk temperature and SMART health | ✅ verified on physical hardware |
+| GPU and NPU utilization and memory (1.1.4; adapter names on Windows 10 in 1.1.5) | ✅ verified against LibreNMS 26.10 on one Windows 11 host (AMD GPU + NPU) under a real load, and on one Windows 10 host (discrete AMD GPU) at idle and under a short light load, with the adapter named in 1.1.5; no GPU temperature or power |
 | **MSI installer** (double-click with a settings dialog, `/qn` unattended, GPO / Intune / SCCM deployment) | ✅ released; 40 lifecycle assertions covering install, upgrade, uninstall, reinstall and purge, all green on real hardware |
 | SNMPv3 (SHA-256 + AES-128, authPriv) | ✅ **verified on four real machines and against a production LibreNMS**; served alongside v2c, with a `v3_only` switch |
 | Authenticode signing | ⏳ planned via an open-source certificate programme — see [Code signing](https://jasoncheng7115.github.io/jt-snmpd/code-signing.html) |

@@ -58,6 +58,8 @@
 | 1.17 | collector 失敗語意：回 default 不拋出、錯誤計數累計、恢復不歸零 | **[已實作]** `tests/test_collector_health.py`（8 例）|
 | 1.18 | sysObjectID 三分支與 Server Core / DC 判定 | **[已實作]** `tests/test_product_type.py`（9 例）|
 | 1.19 | SMBIOS 佔位字串篩選（`To Be Filled By O.E.M.` 等） | [待實作] |
+| 1.20 | GPU collector 聚合規則（純函式，不需 Windows）：每種引擎一個數字且上限 100、介面卡的 headline 取最忙的引擎、軟體渲染介面卡依 `IsHardware` 排除而非依名稱、介面卡編號不隨「哪些介面卡有計數器」變動、最近 300 秒的平均與峰值、量不到的值整欄省略 | **[已實作，1.1.4]** `tests/test_gpu.py`（31 例） |
+| 1.21 | 介面卡中繼資料要問哪一份 DXCore 清單（純函式）：硬體類型篩選有找到介面卡就用它；四份都是空的時候改問舊的 D3D12 core compute 篩選，找到的都算 GPU；兩者皆空則中繼資料為空，介面卡以 LUID 為名、種類未知 | **[已實作，1.1.5]** `tests/test_gpu.py`（新增 3 例，全檔 34 例） |
 
 ---
 
@@ -124,6 +126,10 @@
 | 3.6 | sysDescr 格式能被 LibreNMS `Windows.php` 的 regex 正確 match | [受阻] 需 Windows |
 | 3.7 | sysObjectID 依 GetProductInfo / DsRole 正確分支（工作站 / 伺服器 / DC） | [受阻] 需三種機器 |
 | 3.8 | **量不到就不回報**：collector 失敗時該列必須消失，不得出現 0 或前值 | [待實作] |
+| 3.9 | GPU 引擎使用率與工作管理員的 GPU 頁一致（真實負載下逐引擎比對） | **[部分已驗，2026-12-04]** 一台 Windows 11 主機（AMD 顯示卡 + NPU）上 agent 回報 `Compute` 引擎：間歇性負載時 51–86%、每段約 13 秒；持續負載時 84–99%。**尚未與工作管理員同一時間並列比對**，NPU 引擎與工作管理員的對應也未驗 |
+| 3.10 | GPU 專用 / 共用記憶體的已用與總量，與工作管理員一致 | [待驗] |
+| 3.11 | 以 LocalSystem 身分讀到的 PDH / DXCore 值，與使用者工作階段讀到的相同 | [待驗] 間接佐證：服務經 SNMP 回報的專用記憶體，與同時段本機非提升權限的采樣相差不到 10 MiB |
+| 3.12 | Windows 10 主機上的 GPU 表格：介面卡有名稱、種類為 GPU、有記憶體總量，軟體渲染介面卡不佔編號 | **[已驗，2026-12-04]** 一台 Windows 10 主機（AMD 獨立顯示卡）。1.1.4：介面卡名稱為 `Adapter 0x…`、種類 `unknown`、沒有總量欄位，使用率與專用記憶體已用有值。1.1.5（經 SNMP 讀取）：一張介面卡有名稱、種類 GPU，專用與共用記憶體的總量欄位都有值。1.1.4 多列出的那張介面卡（單一 `3D` 引擎、全為 0）不再佔編號；它在這台主機上始終沒有名字，特徵與另一台機器上 DXCore 列為非硬體的 `Microsoft Basic Render Driver` 相同，屬推論。編號 1 仍是同一張卡，既有 Custom OID 列不必改。仍待驗：真實 Windows 10 主機上的 NPU（尚未取得這樣的測試環境） |
 
 ---
 
@@ -951,6 +957,7 @@ Windows Installer 轉而去列舉並關閉與我們無關的服務（`nxlog`、`
 | 8.10 | **同一台機器由 v2c 改為 v3 之後，不得重新 discovery**：ports / storage / processor 的既有項目必須留著，RRD 不得斷 | **[已驗]** device 106 改 v3 並跑完整探索後，每一個 id 都沒變：`port_id` 166095（`deleted=0`）、`storage_id` 6413/6414、`processor_id` 6314–6319、`mempool_id` 2941–2944。OS 判讀仍是 `windows / 11 Insider (NT 6.3)`。**設定是由使用者從網頁表單改的**，那才是客戶會走的路徑 |
 | 8.11 | v3 下六個頁面（Overview / Processor / Memory / Storage / DiskIO / Ports）同樣全滿 | **[已驗]** 三台都驗過。`.163` 實體筆電補上了虛擬機沒有的兩塊：切到 v3 之後感測器仍是 2 筆且有真實數值（`PhysicalDrive0 Temp = 35`、`ThermalZone0 = 25`），`smart` 應用程式仍在，`port_id` 166097/166098、`storage_id` 6421 都沒變 |
 | 8.12 | v3 連續 poll 24 小時，RRD 無斷點，且無間歇性認證失敗 | [待驗]。間歇性失敗正是 engineID 重複時的症狀，這一項是它的守門員 |
+| 8.13 | **GPU / NPU 表格經 LibreNMS Custom OID 繪圖**：每個葉節點一列 GAUGE，RRD 有值、圖畫得出來，且真實負載看得到 | **[已驗]** LibreNMS 26.10，2026-12-04。Windows 11 主機（GPU + NPU，1.1.4）：Custom OID 每 5 分鐘一筆，連續多個輪詢無斷點（逐檔核對）。持續負載期間峰值約 90–100%、平均約 35–57%，與本機采樣的 `Compute` 84–99% 相符；NPU 在這段負載中為 0，屬實。Windows 10 主機（1.1.4）另加幾列，每 5 分鐘一筆、連續多筆有值（待機：峰值約 1%）；那台機器的介面卡名稱與種類見 3.12。兩台升級到 1.1.5 之後，緊鄰的輪詢仍有值。Windows 10 主機的一筆輪詢記到一次短促的負載（最忙的引擎為 `3D`）：平均約 10%、峰值約 11%，前五筆都約 1%。**尚未驗**：Windows 10 主機在持續或重度負載下的圖、警示規則 |
 
 > **注意**：deploy 到目標機器後必須主動觸發 LibreNMS discovery，
 > 否則只會跑 poll 而抓不到新增的完整 OID 集合。此步驟要寫進部署 SOP 與 8.2。

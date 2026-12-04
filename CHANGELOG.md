@@ -9,6 +9,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.1.5] - 2026-12-04
+
+### Fixed
+
+- **On Windows 10 every adapter came out kind `unknown`, named by its LUID.**
+  Adapter names, kinds and memory totals come from DXCore's hardware-type
+  filters, which Windows 11 has. Windows 10 has DXCore but not those filters,
+  and a filter no adapter satisfies is not an error: the list is created, and
+  it is empty. The agent took "the list was created" to mean "this Windows
+  knows the filter", so the older fallback filter never ran. On a Windows 10
+  host the utilization numbers were right, but every adapter read
+  `Adapter 0x…`, kind `unknown`, with no memory totals, and with no kind to
+  order them by the adapter numbers rested on LUID order. The test is now
+  whether any adapter was found.
+
+### Changed
+
+- Version is `1.1.5`. `jtAgentVersion` is still the only way to tell builds
+  apart.
+
+## [1.1.4] - 2026-12-04
+
+### Added
+
+- **GPU and NPU utilization and memory are served over SNMP.** A machine with
+  an accelerator could report its CPU, memory and disks and say nothing about
+  the part someone was actually asked about: Task Manager shows a GPU at 90%
+  or an NPU at 0%, and the monitor shows neither. The agent now reads the
+  counters Task Manager reads (`GPU Engine` utilization and `GPU Adapter
+  Memory`, dedicated and shared) and serves them under the private enterprise
+  subtree as two tables. `1.3.6.1.4.1.99999.1.4.1` holds one row per adapter:
+  name, LUID, kind, utilization, busiest engine, and dedicated and shared
+  memory as used, total and utilization. `1.3.6.1.4.1.99999.1.4.2` holds one
+  row per adapter and engine type with its utilization.
+
+- **Each adapter row also carries its average and peak utilization over the
+  last 300 seconds.** A snapshot is gone five seconds after it was taken, and
+  a poller looks once every five minutes. An NPU that works for thirteen
+  seconds per request is therefore 0 at almost every poll, and its graph says
+  it is never used. The two window columns keep the burst until the next
+  poll. The peak is the highest of the agent's five-second snapshots, so a
+  burst shorter than one snapshot can still fall between them.
+
+- **A value the agent could not measure is left out, not written as zero.**
+  A missing leaf fails a monitor's check; a zero reads as an idle adapter.
+
+### Changed
+
+- Version is `1.1.4`. The exe carries no version resource, so
+  `jtAgentVersion` is the only way to tell this build from 1.1.3 over SNMP.
+
 ## [1.1.3] - 2026-08-29
 
 ### Fixed
